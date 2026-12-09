@@ -1,6 +1,9 @@
 precision highp float;
 uniform vec2 uRes;
-uniform float uTime;
+uniform float uTime; // seconds into the loop, 0..LOOP
+const float LOOP = 12.0;
+const float TAU = 6.2831853;
+
 uniform vec2 uPointer;
 uniform float uScroll;
 uniform float uLight;
@@ -33,6 +36,7 @@ float fbm(vec2 p) {
   for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + 11.7; a *= 0.5; }
   return v;
 }
+vec2 dbl(vec2 v) { float l = max(length(v), 1e-4); return vec2(v.x * v.x - v.y * v.y, 2.0 * v.x * v.y) / l; }
 mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 float bayer2(vec2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
 float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
@@ -53,6 +57,7 @@ void main() {
   vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
   float dith = bayer4(px) - 0.5;
   float t = uTime;
+  float L = TAU * uTime / LOOP; // loop phase
 
   vec3 bg = mix(vec3(0.0), vec3(0.957, 0.945, 0.973), uLight);
   vec3 col = bg;
@@ -61,7 +66,7 @@ void main() {
   vec2 cell = floor(px / 3.0);
   float h = hash(cell);
   if (h > 0.9955) {
-    float tw = 0.5 + 0.5 * sin(t * (1.0 + 3.0 * fract(h * 37.0)) + h * 60.0);
+    float tw = 0.5 + 0.5 * sin(L * floor(2.0 + 6.0 * fract(h * 37.0)) + h * 60.0);
     if (tw > 0.35 && mod(px.x, 3.0) == 1.0 && mod(px.y, 3.0) == 1.0) {
       float k = fract(h * 91.0);
       vec3 sc = k < 0.45 ? C_MAGENTA : (k < 0.8 ? C_PURPLE : C_MINT_HI);
@@ -71,10 +76,10 @@ void main() {
   // sparkles at fixed screen spots, gently pulsing
   vec2 s1 = vec2(0.10, 0.70) * uRes, s2 = vec2(0.89, 0.24) * uRes, s3 = vec2(0.80, 0.86) * uRes, s4 = vec2(0.22, 0.14) * uRes;
   float sp = 0.0;
-  sp = max(sp, sparkle(px, floor(s1), 7.0 + 3.0 * sin(t * 1.3)));
-  sp = max(sp, sparkle(px, floor(s2), 5.0 + 2.0 * sin(t * 1.7 + 2.0)));
-  sp = max(sp, sparkle(px, floor(s3), 4.0 + 2.0 * sin(t * 1.1 + 4.0)));
-  sp = max(sp, sparkle(px, floor(s4), 3.0 + 2.0 * sin(t * 1.5 + 1.0)));
+  sp = max(sp, sparkle(px, floor(s1), 7.0 + 3.0 * sin(L * 3.0)));
+  sp = max(sp, sparkle(px, floor(s2), 5.0 + 2.0 * sin(L * 4.0 + 2.0)));
+  sp = max(sp, sparkle(px, floor(s3), 4.0 + 2.0 * sin(L * 2.0 + 4.0)));
+  sp = max(sp, sparkle(px, floor(s4), 3.0 + 2.0 * sin(L * 3.0 + 1.0)));
   if (sp > 0.5) col = mix(C_MAGENTA, C_PURPLE, uLight);
 
   // --- disk geometry ---
@@ -86,16 +91,16 @@ void main() {
   vec2 q = vec2(d.x, d.y / squash) / R;
   float r = length(q);
 
-  float spin = t * 0.035;
+  float spin = L * 0.5;                          // half a turn per loop
   vec2 pr = rot(spin) * q;                        // rotating frame
   float lr = log(max(r, 0.015));
   vec2 sw = rot(2.5 * lr) * pr;                   // unwind the spiral
   vec2 dir = sw / max(length(sw), 1e-4);
-  float drift = t * 0.015;
+  vec2 dv = 0.22 * vec2(cos(L), sin(L));         // periodic churn
 
-  float big = fbm(pr * 2.6 + 3.1 + drift);        // large clumps
-  float streak = fbm(dir * 5.0 + vec2(r * 3.0, drift)); // spiral-aligned wisps
-  float fine = noise(dir * 26.0 + vec2(r * 9.0, 0.0) + drift);
+  float big = fbm(dbl(pr) * 2.6 + 3.1 + dv);        // large clumps
+  float streak = fbm(dbl(dir) * 5.0 + vec2(r * 3.0, 0.0) + dv); // spiral-aligned wisps
+  float fine = noise(dbl(dir) * 26.0 + vec2(r * 9.0, 0.0) + dv * 3.0);
   float arm = 0.5 + 0.5 * (dir.x * dir.x - dir.y * dir.y); // two arms
   float arm2 = 0.5 + 0.5 * (dir.x * dir.y * 2.0);
 
@@ -139,7 +144,7 @@ void main() {
 
     // scattered bright stars inside the disk
     if (hash(px * 0.73 + 4.0) > 0.9965 && r < 0.95) {
-      float tw = 0.5 + 0.5 * sin(t * 2.0 + hash(px) * 40.0);
+      float tw = 0.5 + 0.5 * sin(L * 5.0 + hash(px) * 40.0);
       if (tw > 0.4) col = C_MINT_HI;
     }
   }

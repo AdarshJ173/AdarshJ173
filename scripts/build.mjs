@@ -1,17 +1,26 @@
-// Builds the profile art: pixel galaxy hero, Cuedex card and section labels.
-// Art comes from the same WebGL shaders as the Dailies site (scripts/shaders), rendered at
-// half resolution and doubled with nearest-neighbour, then wrapped in SVG with a 5x7 pixel
-// font drawn as rects (no web fonts) and a few CSS-animated twinkles.
+// Builds the profile art: pixel galaxy hero, Cuedex and Dailies cards, section labels.
+//
+// The art comes from the Dailies site's WebGL shaders, rewritten in scripts/shaders so every
+// motion repeats exactly every LOOP seconds (rotations by whole turns, whole-number twinkle
+// frequencies), so the animation is a true loop with no seam or crossfade.
+// Each frame is rendered at half resolution, kept in the 13-colour palette, doubled with
+// nearest-neighbour and stored as a 4-bit palette PNG. The SVG flips frames with CSS steps.
+// Type is a 5x7 pixel font drawn as rects, so there are no web fonts.
 //
 //   PW_DIR=/path/with/node_modules/ node scripts/build.mjs
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import zlib from "node:zlib";
 
 const ROOT = new URL("../", import.meta.url);
 const OUT = new URL("assets/", ROOT);
 mkdirSync(OUT, { recursive: true });
 const require = createRequire(process.env.PW_DIR ?? import.meta.url);
 const { chromium } = require("playwright");
+
+const LOOP = 12; // seconds, must match `const float LOOP` in the shaders
+const FPS = Number(process.env.FPS ?? 12);
+const N = LOOP * FPS;
 
 const C = {
   core: "#FFECE2", peach: "#FFCDC0", pink: "#E99DA2", magenta: "#BC3FDC", purple: "#8737AC",
@@ -42,15 +51,14 @@ const G = {
   " ": "00000 00000 00000 00000 00000 00000 00000", ".": "00000 00000 00000 00000 00000 01100 01100",
   "-": "00000 00000 00000 01110 00000 00000 00000", ">": "01000 00100 00010 00001 00010 00100 01000",
   "/": "00001 00010 00010 00100 01000 01000 10000", ":": "00000 01100 01100 00000 01100 01100 00000",
-  "*": "00000 00000 00000 01100 01100 00000 00000",
+  "*": "00000 00000 00000 01100 01100 00000 00000", ",": "00000 00000 00000 00000 01100 00100 01000",
 };
 const textWidth = (s, cell) => (s.length * 6 - 1) * cell;
 /** Pixel text as merged horizontal runs. */
 function pixelText(s, x, y, cell, fill) {
   let out = "";
   [...s.toUpperCase()].forEach((ch, i) => {
-    const rows = (G[ch] ?? G[" "]).split(" ");
-    rows.forEach((row, r) => {
+    (G[ch] ?? G[" "]).split(" ").forEach((row, r) => {
       for (let c = 0; c < 5; ) {
         if (row[c] !== "1") { c++; continue; }
         const s0 = c;
@@ -73,19 +81,54 @@ function sparkle(x, y, cell, color, delay) {
   }
   return `<g class="tw" style="animation-delay:${delay}s" fill="${color}">${r}</g>`;
 }
-const STYLE = `<style>.tw{animation:tw 3.2s steps(4) infinite}@keyframes tw{0%,100%{opacity:1}50%{opacity:.15}}@media (prefers-reduced-motion:reduce){.tw{animation:none}}</style>`;
+const STYLE = `<style>.tw{animation:tw 3s steps(4) infinite}@keyframes tw{0%,100%{opacity:1}50%{opacity:.15}}.f{opacity:0;animation:fr ${LOOP}s step-end infinite}@keyframes fr{0%{opacity:1}${(100 / N).toFixed(4)}%{opacity:0}}@media (prefers-reduced-motion:reduce){.tw,.f{animation:none}}</style>`;
+
+/* ---------- 4-bit palette PNG ---------- */
+function chunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(td) >>> 0);
+  return Buffer.concat([len, td, crc]);
+}
+/** idx: Uint8Array of palette indices (w*h), upscaled `scale`x with nearest-neighbour. */
+function png4(idx, w, h, palette, scale = 2) {
+  const W = w * scale, H = h * scale, rb = Math.ceil(W / 2);
+  const rows = [];
+  let prev = Buffer.alloc(rb);
+  const score = (b) => { let a = 0; for (const v of b) a += v < 128 ? v : 256 - v; return a; };
+  for (let y = 0; y < H; y++) {
+    const sy = Math.floor(y / scale), row = Buffer.alloc(rb);
+    for (let x = 0; x < W; x++) {
+      const v = idx[sy * w + Math.floor(x / scale)];
+      row[x >> 1] |= x & 1 ? v : v << 4;
+    }
+    // pick the filter (none / sub / up) with the smallest signed sum
+    const cands = [Buffer.from(row), Buffer.alloc(rb), Buffer.alloc(rb)];
+    for (let i = 0; i < rb; i++) { cands[1][i] = (row[i] - (i ? row[i - 1] : 0)) & 255; cands[2][i] = (row[i] - prev[i]) & 255; }
+    let best = 0; for (let f = 1; f < 3; f++) if (score(cands[f]) < score(cands[best])) best = f;
+    rows.push(Buffer.from([best]), cands[best]);
+    prev = row;
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 4; ihdr[9] = 3;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr), chunk("PLTE", Buffer.from(palette.flat())),
+    chunk("IDAT", zlib.deflateSync(Buffer.concat(rows), { level: 9 })), chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+const uri = (buf) => `data:image/png;base64,${buf.toString("base64")}`;
 
 /* ---------- shader rendering ---------- */
-const browser = await chromium
-  .launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] })
-  .catch(() => chromium.launch({ executablePath: "/usr/bin/google-chrome-stable", args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }));
+const GL = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"];
+const browser = await chromium.launch({ args: GL }).catch(() => chromium.launch({ executablePath: "/usr/bin/google-chrome-stable", args: GL }));
 const page = await browser.newPage();
 await page.setContent("<body style='margin:0;background:#000'></body>");
 
-/** Render a fragment shader at w/2 x h/2 and return a w x h PNG data URI with hard pixel edges. */
-async function shade(frag, w, h, uniforms, time) {
+/** Render `frames` steps of one loop at half resolution. Returns top-down RGB frames as base64. */
+async function renderFrames(frag, w, h, uniforms, frames) {
   return page.evaluate(
-    ({ frag, w, h, uniforms, time }) => {
+    ({ frag, w, h, uniforms, frames, LOOP }) => {
       const c = document.createElement("canvas");
       c.width = w / 2; c.height = h / 2;
       const gl = c.getContext("webgl", { preserveDrawingBuffer: true, antialias: false });
@@ -100,50 +143,90 @@ async function shade(frag, w, h, uniforms, time) {
       const u = (n) => gl.getUniformLocation(p, n);
       gl.viewport(0, 0, c.width, c.height);
       gl.uniform2f(u("uRes"), c.width, c.height);
-      gl.uniform1f(u("uTime"), time);
       gl.uniform2f(u("uPointer"), 0, 0);
       gl.uniform1f(u("uScroll"), 0);
       gl.uniform1f(u("uLight"), 0);
       for (const [k, v] of Object.entries(uniforms)) gl[`uniform${v.length}f`](u(k), ...v);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      const big = document.createElement("canvas");
-      big.width = w; big.height = h;
-      const ctx = big.getContext("2d");
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(c, 0, 0, w, h);
-      return big.toDataURL("image/png");
+      const px = new Uint8Array(c.width * c.height * 4);
+      const out = [];
+      for (let i = 0; i < frames; i++) {
+        gl.uniform1f(u("uTime"), (i / frames) * LOOP);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        let bin = "";
+        for (let y = c.height - 1; y >= 0; y--) // flip to top-down
+          for (let x = 0; x < c.width; x++) { const s = (y * c.width + x) * 4; bin += String.fromCharCode(px[s], px[s + 1], px[s + 2]); }
+        out.push(btoa(bin));
+      }
+      return out;
     },
-    { frag, w, h, uniforms, time },
+    { frag, w, h, uniforms, frames, LOOP },
   );
 }
-// Same shaders as the site, except the built-in sparkles stay on the art side (right half), clear of the type.
-const frag = (n) => readFileSync(new URL(`scripts/shaders/${n}.frag`, ROOT), "utf8").replace(/if \(sp > 0\.5\)/, "if (sp > 0.5 && px.x > uRes.x * 0.5)");
+
+/** Palette-index the RGB frames (the shaders only emit palette colours). */
+function indexFrames(b64frames, hw, hh) {
+  const map = new Map(), palette = [];
+  const idx = b64frames.map((s) => {
+    const b = Buffer.from(s, "base64"), a = new Uint8Array(hw * hh);
+    for (let i = 0; i < hw * hh; i++) {
+      const k = (b[i * 3] << 16) | (b[i * 3 + 1] << 8) | b[i * 3 + 2];
+      if (!map.has(k)) { map.set(k, palette.length); palette.push([b[i * 3], b[i * 3 + 1], b[i * 3 + 2]]); }
+      a[i] = map.get(k);
+    }
+    return a;
+  });
+  if (palette.length > 16) throw new Error(`palette has ${palette.length} colours, expected at most 16`);
+  const crop = (i, x0, cw) => {
+    const a = new Uint8Array(cw * hh);
+    for (let y = 0; y < hh; y++) a.set(idx[i].subarray(y * hw + x0, y * hw + x0 + cw), y * cw);
+    return a;
+  };
+  return { palette, idx, crop };
+}
+
+const frag = (n) => readFileSync(new URL(`scripts/shaders/${n}.frag`, ROOT), "utf8")
+  // keep the shader's own sparkles on the art side, clear of the type
+  .replace(/if \(sp > 0\.5\)/, "if (sp > 0.5 && px.x > uRes.x * 0.5)");
 const svg = (w, h, body, title) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" role="img" aria-label="${title}"><title>${title}</title>${STYLE}${body}</svg>\n`;
-const clip = (id, w, h) => `<defs><clipPath id="${id}"><rect width="${w}" height="${h}" rx="20"/></clipPath></defs>`;
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" role="img" aria-label="${title}"><title>${title}</title>${STYLE}${body}</svg>\n`;
+const frameBox = (id, w, h) => `<defs><clipPath id="${id}"><rect width="${w}" height="${h}" rx="20"/></clipPath></defs>`;
+const border = (w, h) => `<rect x=".5" y=".5" width="${w - 1}" height="${h - 1}" rx="20" fill="none" stroke="${C.line}"/>`;
+
+/** Animated art: the full first frame underneath, looping frames over the art region [artX, W]. */
+async function animatedArt(shader, W, H, uniforms, artX) {
+  const hw = W / 2, hh = H / 2, x0 = artX / 2, cw = hw - x0;
+  const { palette, idx, crop } = indexFrames(await renderFrames(frag(shader), W, H, uniforms, N), hw, hh);
+  let out = `<image href="${uri(png4(idx[0], hw, hh, palette))}" width="${W}" height="${H}"/>`;
+  for (let i = 0; i < N; i++) {
+    out += `<image class="f" style="animation-delay:${((i / N) * LOOP).toFixed(4)}s" href="${uri(png4(crop(i, x0, cw), cw, hh, palette))}" x="${artX}" width="${cw * 2}" height="${H}"/>`;
+  }
+  return out;
+}
 
 /* ---------- hero ---------- */
 {
   const W = 1200, H = 420;
-  const art = await shade(frag("galaxy"), W, H, { uFrame: [0.7, -0.04, 0.6], uShape: [0.26, 0.38], uOpen: [0] }, 40);
-  const name1 = pixelText("ADARSH", 64, 128, 10, C.core);
+  const art = await animatedArt("galaxy", W, H, { uFrame: [0.7, -0.04, 0.6], uShape: [0.26, 0.38], uOpen: [0] }, 560);
+  const name1 = pixelText("A. ADARSH", 64, 128, 10, C.core);
   const name2 = pixelText("JAGANNATH", 64, 218, 10, C.core);
-  const role = pixelText("AI AGENT INFRASTRUCTURE", 66, 318, 4, C.pink);
-  const body = `${clip("h", W, H)}<g clip-path="url(#h)"><rect width="${W}" height="${H}" fill="#000"/><image href="${art}" width="${W}" height="${H}" style="image-rendering:pixelated"/>${name1}${name2}${role}${sparkle(1110, 70, 3, C.magenta, 0)}${sparkle(640, 372, 3, C.mintHi, 1.1)}${sparkle(470, 56, 2, C.purple, 2.2)}</g><rect x=".5" y=".5" width="${W - 1}" height="${H - 1}" rx="20" fill="none" stroke="${C.line}"/>`;
-  writeFileSync(new URL("hero.svg", OUT), svg(W, H, body, "Adarsh Jagannath, AI agent infrastructure"));
+  const role = pixelText("AI/ML SYSTEMS ENGINEER", 66, 318, 4, C.pink);
+  const body = `${frameBox("h", W, H)}<g clip-path="url(#h)"><rect width="${W}" height="${H}" fill="#000"/>${art}${name1}${name2}${role}${sparkle(470, 56, 2, C.purple, 2.2)}${sparkle(640, 372, 3, C.mintHi, 1.1)}</g>${border(W, H)}`;
+  writeFileSync(new URL("hero.svg", OUT), svg(W, H, body, "A. Adarsh Jagannath, AI/ML systems engineer"));
 }
 
-/* ---------- Cuedex card ---------- */
-{
+/* ---------- product cards ---------- */
+async function card(file, title, lines, url, shader, uniforms, alt) {
   const W = 1200, H = 360;
-  const art = await shade(frag("blackhole"), W, H, { uHole: [0.92, 0.0, 0.12] }, 26);
-  const title = pixelText("CUEDEX", 64, 92, 14, C.core);
-  const tag1 = pixelText("YOUTUBE CHANNELS AS LIVE", 66, 214, 4, C.pink);
-  const tag2 = pixelText("MEMORY FOR AI AGENTS", 66, 250, 4, C.pink);
-  const url = pixelText("CUEDEX.DEV >", 66, 296, 4, C.mintHi);
-  const body = `${clip("c", W, H)}<g clip-path="url(#c)"><rect width="${W}" height="${H}" fill="#000"/><image href="${art}" width="${W}" height="${H}" style="image-rendering:pixelated"/>${title}${tag1}${tag2}${url}${sparkle(520, 60, 3, C.magenta, 0.6)}</g><rect x=".5" y=".5" width="${W - 1}" height="${H - 1}" rx="20" fill="none" stroke="${C.line}"/>`;
-  writeFileSync(new URL("cuedex.svg", OUT), svg(W, H, body, "Cuedex: YouTube channels as live memory for AI agents. cuedex.dev"));
+  const art = await animatedArt(shader, W, H, uniforms, 560);
+  let y = 214, text = "";
+  for (const l of lines) { text += pixelText(l, 66, y, 4, C.pink); y += 36; }
+  if (url) text += pixelText(url, 66, y + 10, 4, C.mintHi);
+  const body = `${frameBox("c", W, H)}<g clip-path="url(#c)"><rect width="${W}" height="${H}" fill="#000"/>${art}${pixelText(title, 64, 92, 14, C.core)}${text}${sparkle(520, 60, 3, C.magenta, 0.6)}</g>${border(W, H)}`;
+  writeFileSync(new URL(`${file}.svg`, OUT), svg(W, H, body, alt));
 }
+await card("cuedex", "CUEDEX", ["YOUTUBE CHANNELS AS LIVE", "MEMORY FOR AI AGENTS"], "CUEDEX.DEV >", "blackhole", { uHole: [0.92, 0.0, 0.12] }, "Cuedex: YouTube channels as live memory for AI agents. cuedex.dev");
+await card("dailies", "DAILIES", ["CREATOR AS A BRAND", "YOUR STORY, EVERYWHERE"], null, "planet", { uPlanet: [1.0, 0.02, 0.2] }, "Dailies: creator as a brand");
 
 /* ---------- section labels ---------- */
 for (const [file, label, color] of [["label-building", "NOW BUILDING", C.mintHi], ["label-shipped", "ALSO SHIPPED", C.pink], ["label-stack", "TOOLS", C.peach]]) {
@@ -155,4 +238,4 @@ for (const [file, label, color] of [["label-building", "NOW BUILDING", C.mintHi]
 }
 
 await browser.close();
-console.log("built");
+console.log("built", { LOOP, FPS, frames: N });

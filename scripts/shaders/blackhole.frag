@@ -1,6 +1,9 @@
 precision highp float;
 uniform vec2 uRes;
-uniform float uTime;
+uniform float uTime; // seconds into the loop, 0..LOOP
+const float LOOP = 12.0;
+const float TAU = 6.2831853;
+
 uniform vec2 uPointer;
 uniform vec3 uHole; // center.x, center.y, horizon radius (height units)
 
@@ -64,17 +67,18 @@ void main() {
   vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
   float dith = bayer4(px) - 0.5;
   float t = uTime;
+  float L = TAU * uTime / LOOP;
   vec3 col = vec3(0.0);
 
   // --- sky ---
   vec2 spx = px + floor(uPointer * vec2(-6.0, -3.0));
   float h = hash(floor(spx / 3.0));
   if (h > 0.993 && mod(spx.x, 3.0) == 1.0 && mod(spx.y, 3.0) == 1.0) {
-    float tw = 0.5 + 0.5 * sin(t * (0.7 + 2.0 * fract(h * 37.0)) + h * 50.0);
+    float tw = 0.5 + 0.5 * sin(L * floor(2.0 + 5.0 * fract(h * 37.0)) + h * 50.0);
     if (tw > 0.3) { float k = fract(h * 91.0); col = k < 0.45 ? C_MAGENTA : (k < 0.8 ? C_PURPLE : C_MINT_HI); }
   }
-  float sp = max(sparkle(px, floor(vec2(0.12, 0.7) * uRes), 5.0 + 2.0 * sin(t * 1.3)),
-                 sparkle(px, floor(vec2(0.86, 0.3) * uRes), 4.0 + 2.0 * sin(t * 1.6 + 2.0)));
+  float sp = max(sparkle(px, floor(vec2(0.12, 0.7) * uRes), 5.0 + 2.0 * sin(L * 3.0)),
+                 sparkle(px, floor(vec2(0.86, 0.3) * uRes), 4.0 + 2.0 * sin(L * 4.0 + 2.0)));
   if (sp > 0.5) col = C_MAGENTA;
 
   // --- hole frame ---
@@ -87,7 +91,7 @@ void main() {
   vec2 q = rot(TILT) * p;
   vec2 d = vec2(q.x, q.y / SQUASH);
   float rho = length(d);
-  float ang = atan(d.y, d.x) + t * 0.9 / pow(max(rho, 1.2), 1.5);
+  float ang = atan(d.y, d.x) + L * (rho < 2.2 ? 3.0 : (rho < 3.4 ? 2.0 : 1.0)); // inner bands faster
   float profile = smoothstep(1.45, 1.9, rho) * (1.0 - smoothstep(3.2, 6.8, rho)) * pow(2.0 / max(rho, 1.0), 0.9);
   float doppler = 1.0 + 0.5 * (-d.x / max(rho, 0.001));
   float diskI = profile * (0.45 + 0.85 * gas(rho, ang)) * doppler;
@@ -95,7 +99,7 @@ void main() {
   // far disk image, lensed into a halo hugging the horizon (stronger over the top)
   float haloI = 0.0;
   if (r > 1.0) {
-    float a2 = atan(p.y, p.x) + t * 0.55;
+    float a2 = atan(p.y, p.x) + L * 2.0;
     float rhoL = 1.5 + (r - 1.06) * 4.2;
     float prof = smoothstep(1.03, 1.12, r) * (1.0 - smoothstep(1.55, 2.35, r));
     float top = 0.35 + 0.65 * smoothstep(-0.7, 0.8, p.y / r);
@@ -123,7 +127,7 @@ void main() {
   for (int i = 0; i < 16; i++) {
     float fi = float(i);
     float seed = hash(vec2(fi, 7.1));
-    float ph = fract(t * (0.035 + 0.03 * seed) + seed);
+    float ph = fract(uTime / LOOP * (seed > 0.5 ? 2.0 : 1.0) + seed);
     float sr = mix(6.2, 1.15, pow(ph, 0.8));
     float sa = seed * 40.0 + ph * (9.0 + 5.0 * seed);
     vec2 sd = vec2(cos(sa), sin(sa)) * sr;

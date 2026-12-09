@@ -1,6 +1,6 @@
 <!-- Art is generated: `node scripts/build.mjs` renders assets/*.svg from the shaders in scripts/shaders. -->
 
-<a href="https://aaj7.vercel.app"><img src="assets/hero.svg" width="100%" alt="A. Adarsh Jagannath, AI/ML systems engineer"/></a>
+<a href="https://aaj7.vercel.app"><img src="assets/hero.svg" width="100%" alt="A. Adarsh Jagannath, AI/ML systems engineer. I tend to lose myself at work. I just feel like I am in flow and lose a sense of time. My work makes a difference in the world. I feel my work allows me to show the real me."/></a>
 
 <p align="center">
   I build the tools AI agents run on: memory they can cite, control they can act with, secrets they cannot leak.

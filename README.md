@@ -42,7 +42,7 @@ A personal execution OS. Capture your thoughts, tasks, habits and goals in one p
 **[Kami](https://www.mykami.in)** &nbsp;`WebLLM`<br/>
 A local LLM with persistent memory that runs entirely in your browser. No cloud, no API key, nothing leaves the device.
 
-**PayBro** &nbsp;`Flutter`<br/>
+**[PayBro](https://play.google.com/store/apps/details?id=com.finance.groupsplit&pcampaignid=web_share)** &nbsp;`Flutter`<br/>
 Voice-first bill splitting. Say who had what and how much was spent; it splits the bill, tracks who owes whom and settles over UPI.
 
 <br/>

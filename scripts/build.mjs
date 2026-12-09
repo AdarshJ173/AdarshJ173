@@ -196,18 +196,18 @@ function indexFrames(b64frames, hw, hh) {
   return { palette, idx, crop };
 }
 
-const frag = (n, top = 0) => readFileSync(new URL(`scripts/shaders/${n}.frag`, ROOT), "utf8")
-  // keep the shader's own sparkles on the art side (and optionally the top band), clear of the type
-  .replace(/if \(sp > 0\.5\)/, `if (sp > 0.5 && px.x > uRes.x * 0.5 && px.y > uRes.y * ${top.toFixed(2)})`);
+const frag = (n, top = 0, left = 0.5) => readFileSync(new URL(`scripts/shaders/${n}.frag`, ROOT), "utf8")
+  // keep the shader's own sparkles inside the animated art box, clear of the type
+  .replace(/if \(sp > 0\.5\)/, `if (sp > 0.5 && px.x > uRes.x * ${left.toFixed(2)} && px.y > uRes.y * ${top.toFixed(2)})`);
 const svg = (w, h, body, title) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" role="img" aria-label="${title}"><title>${title}</title>${STYLE}${body}</svg>\n`;
 const frameBox = (id, w, h) => `<defs><clipPath id="${id}"><rect width="${w}" height="${h}" rx="20"/></clipPath></defs>`;
 const border = (w, h) => `<rect x=".5" y=".5" width="${w - 1}" height="${h - 1}" rx="20" fill="none" stroke="${C.line}"/>`;
 
 /** Animated art: the full first frame underneath, looping frames over the art box [artX, W] x [0, artH]. */
-async function animatedArt(shader, W, H, uniforms, artX, artH = H, top = 0) {
+async function animatedArt(shader, W, H, uniforms, artX, artH = H) {
   const hw = W / 2, hh = H / 2, x0 = artX / 2, cw = hw - x0, ch = artH / 2;
-  const { palette, idx, crop } = indexFrames(await renderFrames(frag(shader, top), W, H, uniforms, N), hw, hh);
+  const { palette, idx, crop } = indexFrames(await renderFrames(frag(shader, 1 - artH / H, artX / W + 0.02), W, H, uniforms, N), hw, hh);
   let out = `<image href="${uri(png4(idx[0], hw, hh, palette))}" width="${W}" height="${H}"/>`;
   for (let i = 0; i < N; i++) {
     out += `<image class="f" style="animation-delay:${((i / N) * LOOP).toFixed(4)}s" href="${uri(png4(crop(i, x0, cw, 0, ch), cw, ch, palette))}" x="${artX}" width="${cw * 2}" height="${artH}"/>`;
@@ -218,25 +218,21 @@ async function animatedArt(shader, W, H, uniforms, artX, artH = H, top = 0) {
 /* ---------- hero ---------- */
 // The quote, broken by hand into left-aligned lines that only ever get longer.
 const QUOTE = [
-  "I TEND TO",
-  "LOSE MYSELF AT",
-  "WORK. I JUST FEEL",
-  "LIKE I'M IN FLOW AND",
-  "LOSE A SENSE OF TIME.",
-  "MY WORK MAKES A DIFFERENCE",
-  "IN THE WORLD. I FEEL MY WORK",
-  "ALLOWS ME TO SHOW THE REAL ME.",
+  "I TEND TO LOSE MYSELF",
+  "AT WORK. I JUST FEEL LIKE I'M",
+  "IN FLOW AND LOSE A SENSE OF TIME.",
+  "MY WORK MAKES A DIFFERENCE IN THE WORLD.",
+  "I FEEL MY WORK ALLOWS ME TO SHOW THE REAL ME.",
 ];
 {
-  const W = 1200, H = 790;
-  // galaxy sits top right, beside the name; only that band animates
-  const art = await animatedArt("galaxy", W, H, { uFrame: [0.36, 0.28, 0.3], uShape: [0.26, 0.38], uOpen: [0] }, 560, 340, 0.55);
-  const name1 = pixelText("A.ADARSH", 64, 56, 9, C.core);
-  const name2 = pixelText("JAGANNATH", 64, 137, 9, C.core);
-  const role = pixelText("AI/ML SYSTEMS ENGINEER", 66, 226, 4, C.pink);
-  const quote = QUOTE.map((l, i) => pixelText(l, 64, 300 + i * 56, 6, C.core)).join("");
-  const body = `${frameBox("h", W, H)}<g clip-path="url(#h)"><rect width="${W}" height="${H}" fill="#000"/>${art}${name1}${name2}${role}${quote}${sparkle(560, 44, 2, C.purple, 2.2)}${sparkle(1110, 360, 3, C.mintHi, 1.1)}</g>${border(W, H)}`;
-  writeFileSync(new URL("hero.svg", OUT), svg(W, H, body, `A. Adarsh Jagannath, AI/ML systems engineer. ${QUOTE.join(" ").replace(/\s+/g, " ")}`));
+  const W = 1200, H = 420;
+  // galaxy sits top right, beside the name; only that box animates
+  const art = await animatedArt("galaxy", W, H, { uFrame: [0.82, 0.214, 0.42], uShape: [0.26, 0.38], uOpen: [0] }, 720, 250);
+  const name = pixelText("A.ADARSH JAGANNATH", 64, 48, 6, C.core);
+  const role = pixelText("AI/ML SYSTEMS ENGINEER", 66, 108, 3, C.pink);
+  const quote = QUOTE.map((l, i) => pixelText(l, 64, 176 + i * 44, 4, C.core)).join("");
+  const body = `${frameBox("h", W, H)}<g clip-path="url(#h)"><rect width="${W}" height="${H}" fill="#000"/>${art}${name}${role}${quote}${sparkle(712, 28, 2, C.purple, 2.2)}${sparkle(1150, 300, 3, C.mintHi, 1.1)}</g>${border(W, H)}`;
+  writeFileSync(new URL("hero.svg", OUT), svg(W, H, body, `A. Adarsh Jagannath, AI/ML systems engineer. ${QUOTE.join(" ")}`));
 }
 
 /* ---------- product cards ---------- */
